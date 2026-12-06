@@ -112,6 +112,7 @@ namespace
 		int64_t lastHitBlock = 0;
 		bool pressArmed = false;			// a press arrived first: the next note within the window is a hand's
 		int64_t pressBlock = 0;
+		bool loadingSawOne = true, loadingSawZero = true;	// the host has been told 1, then 0 (an edge it can't miss, however slowly it polls)
 		int64_t loadingUntilMs = 0;			// is_loading answers 1 until then: the host re-plans the pages on the falling edge
 		uint64_t servedMachines = 0;		// what the served hierarchy was built from (machines in use, the lists): a hash
 		float lastBpm = 0.f;
@@ -138,7 +139,7 @@ namespace
 
 	// The served pages change (a machine set, the machine list arriving): the grid re-reads them on an is_loading 1 -> 0 edge, which it
 	// polls every ~133 ms, so "1" is held for 350 ms (as Monomodule's port does).
-	void armReplan(Instance& in) { in.loadingUntilMs = nowMs() + 350; }
+	void armReplan(Instance& in) { in.loadingUntilMs = nowMs() + 350; in.loadingSawOne = in.loadingSawZero = false; }
 
 	void push(Instance& in, shm::Op op, int track = 0, int b = 0, int c = 0)
 	{
@@ -1266,8 +1267,14 @@ namespace
 		if(!std::strcmp(k, "state")) return writeState(in, buf, len);
 		if(!std::strcmp(k, "is_loading"))
 		{
-			if(machineSet(in) != in.servedMachines && in.loadingUntilMs < nowMs()) armReplan(in);
-			return std::snprintf(buf, size_t(len), "%s", nowMs() < in.loadingUntilMs ? "1" : "0");
+			// 1 is answered at least once and then 0 at least once, whatever the poll rate: a poll after a stall (loading a machine
+			// stalls the UI for longer than the hold) would otherwise find the hold gone and re-armed, and never see the falling edge,
+			// leaving the old pages (no Synth page). Still unserved after the edge: pulse again until the host re-reads the pages.
+			bool on = nowMs() < in.loadingUntilMs || !in.loadingSawOne;
+			if(on) in.loadingSawOne = true;
+			else if(!in.loadingSawZero) in.loadingSawZero = true;
+			else if(machineSet(in) != in.servedMachines) { armReplan(in); in.loadingSawOne = true; on = true; }
+			return std::snprintf(buf, size_t(len), "%s", on ? "1" : "0");
 		}
 		if(!std::strcmp(k, "ui_track")) return std::snprintf(buf, size_t(len), "%d", in.focus + 1);
 		if(!std::strcmp(k, "ui_machine")) return std::snprintf(buf, size_t(len), "%d", in.table.track[size_t(in.focus)].machine);
